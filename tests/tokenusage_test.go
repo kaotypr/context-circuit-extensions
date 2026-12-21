@@ -146,8 +146,10 @@ func TestTokenUsageScript(t *testing.T) {
 
 func TestTokenUsageThroughCLI(t *testing.T) {
 	ws := workspace(t)
-	id, _ := plan(t, ws)
-	writeLog(t, ws, ".context-circuit/local/token-usage", id)
+	p := plan(t, ws)
+	// Where record-dispatch.md tells the agent to write: <record>.log, named
+	// for the ID the point gives.
+	writeLog(t, ws, ".context-circuit/local/token-usage", p.Record)
 
 	type point struct {
 		Instructions []struct{ ID string } `json:"instructions"`
@@ -157,8 +159,22 @@ func TestTokenUsageThroughCLI(t *testing.T) {
 		Skipped []struct{ ID, Reason string } `json:"skipped"`
 	}
 	hooks := func(when string) point {
+		out := mustCLI(t, ws, append([]string{"--json", "extension", "hooks", "--stage", "implement", "--when", when}, p.point()...)...)
+		if v3 {
+			// 3.x answers the one point, and names the record its
+			// instructions mean.
+			var one struct {
+				point
+				Record string
+			}
+			decode(t, out, &one)
+			if len(one.Instructions) > 0 && one.Record != p.Record {
+				t.Errorf("%s implement names record %q, want %q", when, one.Record, p.Record)
+			}
+			return one.point
+		}
 		var result struct{ Extensions []point }
-		decode(t, mustCLI(t, ws, "--json", "extension", "hooks", "--stage", "implement", "--when", when, "--plan", id, "--repo", "app"), &result)
+		decode(t, out, &result)
 		if len(result.Extensions) != 1 {
 			t.Fatalf("want one point, got %+v", result.Extensions)
 		}

@@ -24,7 +24,7 @@ sh .context-circuit/cli extension add --id verifier \
 Then follow the extension's README: run `agent setup` for one that ships a
 role, and `extension allow` on each machine for one that ships a script.
 `check` validates what was added. All of them need Context Circuit CLI 2.6.0
-or later.
+or later, and work unchanged in a 3.0 workspace.
 
 ## Versions
 
@@ -51,9 +51,12 @@ script against sample input, and the published text.
 CC_CLI=/path/to/context-circuit-cli go test ./...
 ```
 
-`CC_CLI` names a Context Circuit CLI binary, 2.6.0 or later. CI runs the same
-tests on Linux, macOS and Windows against the release named in
-`.github/workflows/test.yml`.
+`CC_CLI` names a Context Circuit CLI binary, 2.6.0 or later. With a 3.x CLI
+the same tests run in a 3.0 workspace, through tasks instead of plan records,
+so they also show that an extension written for 2.6 works unchanged there. CI
+runs them on Linux, macOS and Windows against the release named in
+`.github/workflows/test.yml`, and on Linux against the 3.0 line built from
+source.
 
 ## License
 

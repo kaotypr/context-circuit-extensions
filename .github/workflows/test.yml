@@ -56,3 +56,28 @@ jobs:
           echo "CC_CLI=$bin" >> "$GITHUB_ENV"
       - run: go vet ./...
       - run: go test -count=1 ./...
+
+  # The 3.0 line, built from its source branch until 3.0.0 is released: every
+  # extension here must keep working there unchanged.
+  test-next:
+    runs-on: ubuntu-latest
+    env:
+      CC_SOURCE_REF: v3-rc-prep
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: kaotypr/context-circuit-source
+          ref: ${{ env.CC_SOURCE_REF }}
+          path: cc-source
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cc-source/go.mod
+      - name: Build the 3.0 CLI
+        run: |
+          cd cc-source
+          go build -ldflags "-X main.version=3.0.0-dev" -o "$RUNNER_TEMP/context-circuit-cli" ./cmd/context-circuit
+          echo "CC_CLI=$RUNNER_TEMP/context-circuit-cli" >> "$GITHUB_ENV"
+      - run: go test -count=1 ./...

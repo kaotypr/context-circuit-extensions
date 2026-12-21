@@ -8,7 +8,8 @@ import (
 func TestVerifierDispatch(t *testing.T) {
 	ws := workspace(t)
 	mustCLI(t, ws, "agent", "setup", "--host", "claude-code")
-	id, worktree := plan(t, ws)
+	p := plan(t, ws)
+	id, worktree := p.ID, p.Worktree
 	before := git(t, worktree, "status", "--porcelain")
 	head := git(t, worktree, "rev-parse", "HEAD")
 

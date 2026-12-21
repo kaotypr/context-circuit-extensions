@@ -22,6 +22,10 @@ var extensions = []string{"verifier", "token-usage"}
 
 var cliPath string
 
+// v3 is set when CC_CLI is a 3.x CLI: a schema 4 workspace with tasks, where a
+// 2.6 extension must keep working unchanged.
+var v3 bool
+
 func TestMain(m *testing.M) {
 	cliPath = os.Getenv("CC_CLI")
 	if cliPath == "" {
@@ -34,6 +38,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	version := strings.TrimSpace(string(out))
+	v3 = compareVersions(version, "3.0.0") >= 0
 	for _, ext := range extensions {
 		need := strings.TrimPrefix(manifestField(ext, "requires_cli"), ">=")
 		if need != "" && compareVersions(version, need) < 0 {
@@ -179,7 +184,12 @@ func workspace(t *testing.T) string {
 	}
 	mustCLI(t, dir, "init", "--name", "Test", "--purpose", "Extension tests", "--member", "tester", "--member-name", "Tester")
 	version := strings.TrimSpace(mustCLI(t, dir, "version"))
-	if err := os.WriteFile(filepath.Join(dir, ".context-circuit", "CLI_VERSION"), []byte(version+"\n"), 0o644); err != nil {
+	pin := filepath.Join(dir, ".context-circuit", "CLI_VERSION")
+	if v3 {
+		pin = filepath.Join(dir, ".cc", "CLI_VERSION")
+		mustCLI(t, dir, "member", "share", "--no")
+	}
+	if err := os.WriteFile(pin, []byte(version+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	url := remote(t)
@@ -189,9 +199,27 @@ func workspace(t *testing.T) string {
 	return dir
 }
 
+// planned is a plan with its worktree. Task is empty on 2.6, where a plan is a
+// record of its own; Record is the ID a script receives and token-usage names
+// its log after.
+type planned struct {
+	ID, Task, Record, Worktree string
+}
+
+// point is the arguments that name the plan at an extension point.
+func (p planned) point() []string {
+	if p.Task != "" {
+		return []string{"--task", p.Task, "--plan", p.ID}
+	}
+	return []string{"--plan", p.ID, "--repo", "app"}
+}
+
 // plan adds a repository with one commit, a plan for it, and its worktree.
-func plan(t *testing.T, ws string) (id, worktree string) {
+func plan(t *testing.T, ws string) planned {
 	t.Helper()
+	if v3 {
+		return planV3(t, ws)
+	}
 	mustCLI(t, ws, "repo", "init", "--id", "app", "--path", "repositories/app", "--base", "main")
 	app := filepath.Join(ws, "repositories", "app")
 	if err := os.WriteFile(filepath.Join(app, "README.md"), []byte("app\n"), 0o644); err != nil {
@@ -203,12 +231,76 @@ func plan(t *testing.T, ws string) (id, worktree string) {
 	decode(t, mustCLI(t, ws, "--json", "record", "create", "--kind", "plan", "--slug", "fix", "--title", "Fix", "--repo", "app"), &created)
 	var prepared struct{ Path string }
 	decode(t, mustCLI(t, ws, "--json", "worktree", "prepare", "--repo", "app", "--plan", created.ID), &prepared)
-	return created.ID, prepared.Path
+	return planned{ID: created.ID, Record: created.ID, Worktree: prepared.Path}
 }
 
+// planV3 does the same in a 3.0 workspace: a connected repository, a task whose
+// intent is approved, one plan, and its working copy.
+func planV3(t *testing.T, ws string) planned {
+	t.Helper()
+	remote := filepath.Join(t.TempDir(), "app.git")
+	git(t, filepath.Dir(remote), "init", "-q", "--bare", "-b", "main", remote)
+	app := filepath.Join(ws, "repositories", "app")
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, app, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(app, "README.md"), []byte("app\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, app, "add", "-A")
+	git(t, app, "commit", "-q", "-m", "start")
+	git(t, app, "push", "-q", remote, "main")
+	git(t, app, "remote", "add", "origin", remote)
+	git(t, app, "fetch", "-q", "origin")
+	mustCLI(t, ws, "repo", "connect", "--id", "app", "--path", "repositories/app", "--url", remote, "--production-branch", "main")
+	mustCLI(t, ws, "task", "new", "--task", "tester/fix", "--title", "Fix")
+	intent := filepath.Join(ws, "tasks", "tester", "fix", "intent.md")
+	data, err := os.ReadFile(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	front := string(data)
+	front = front[:4+strings.Index(front[4:], "\n---\n")+5]
+	body := "# Fix\n\n## Goal\n\nThe README says what the app does.\n\n## Success criteria\n\n- The README describes the app (I check)\n"
+	if err := os.WriteFile(intent, []byte(front+body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustCLI(t, ws, "task", "approve", "--task", "tester/fix", "--text", "yes", "--proceed", "execute", "--accept-all")
+	spec := filepath.Join(t.TempDir(), "plans.yaml")
+	if err := os.WriteFile(spec, []byte("plans:\n  - plan: fix\n    repo: app\n    paths: [README.md]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustCLI(t, ws, "task", "plan", "--task", "tester/fix", "--spec", spec)
+	// 3.0 refuses to start a plan that still has the empty skeleton.
+	steps := filepath.Join(ws, "tasks", "tester", "fix", "plans", "01-app--fix.md")
+	written, err := os.ReadFile(steps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(steps, append(written, "\nDescribe the app in README.md.\n"...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustCLI(t, ws, "task", "start", "--task", "tester/fix")
+	worktree := filepath.Join(ws, ".worktrees", "tester", "fix", "app--fix")
+	if _, err := os.Stat(worktree); err != nil {
+		t.Fatalf("task start made no working copy at %s: %v", worktree, err)
+	}
+	return planned{ID: "fix", Task: "tester/fix", Record: "tester--fix--fix", Worktree: worktree}
+}
+
+// decode reads a --json result. A 3.x CLI puts every result under data.
 func decode(t *testing.T, text string, v any) {
 	t.Helper()
-	if err := json.Unmarshal([]byte(text), v); err != nil {
+	data := []byte(text)
+	if v3 {
+		var envelope struct{ Data json.RawMessage }
+		if err := json.Unmarshal(data, &envelope); err != nil {
+			t.Fatalf("decoding %q: %v", text, err)
+		}
+		data = envelope.Data
+	}
+	if err := json.Unmarshal(data, v); err != nil {
 		t.Fatalf("decoding %q: %v", text, err)
 	}
 }
@@ -223,7 +315,14 @@ func TestManifestsThroughCLI(t *testing.T) {
 		} `json:"issues"`
 	}
 	out, _, _ := cli(t, ws, "--json", "check")
-	decode(t, out, &result)
+	if v3 {
+		// 3.x lists its findings, and lists none when the workspace is clean.
+		var findings []struct{ Kind, Subject, Text string }
+		decode(t, out, &findings)
+		result.OK = len(findings) == 0
+	} else {
+		decode(t, out, &result)
+	}
 	if !result.OK || len(result.Issues) > 0 {
 		t.Fatalf("check is not clean:\n%s", out)
 	}

@@ -48,11 +48,45 @@ jobs:
           grep -F "./$name" SHA256SUMS > expected
           if command -v sha256sum >/dev/null; then sha256sum -c expected; else shasum -a 256 -c expected; fi
           case "$name" in
-          *.zip) unzip -q "$name" ;;
+          # Git Bash's tar is GNU tar, which cannot read a zip, and the
+          # Windows image no longer has unzip.
+          *.zip) pwsh -NoProfile -Command "Expand-Archive -Path '$name' -DestinationPath ." ;;
           *) tar xzf "$name" ;;
           esac
           bin="$dir/context-circuit-cli"
           [ -f "$bin.exe" ] && bin="$bin.exe"
           echo "CC_CLI=$bin" >> "$GITHUB_ENV"
       - run: go vet ./...
+      - run: go test -count=1 ./...
+
+  # The 3.0 line, built from its source branch until 3.0.0 is released: every
+  # extension here must keep working there unchanged.
+  test-next:
+    runs-on: ubuntu-latest
+    env:
+      CC_SOURCE_REF: release/3.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Cloned outside the workspace, so the tests that read every file here
+      # do not read the source repository's files too.
+      - name: Clone the 3.0 source
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/cc-source"
+          gh repo clone kaotypr/context-circuit-source "$src" -- --depth 1 --branch "$CC_SOURCE_REF"
+          echo "dir=$src" >> "$GITHUB_OUTPUT"
+          echo "go=$(awk '$1 == "go" { print $2; exit }' "$src/go.mod")" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ steps.source.outputs.go }}
+      - name: Build the 3.0 CLI
+        run: |
+          cd "${{ steps.source.outputs.dir }}"
+          go build -ldflags "-X main.version=3.0.0-dev" -o "$RUNNER_TEMP/context-circuit-cli" ./cmd/context-circuit
+          echo "CC_CLI=$RUNNER_TEMP/context-circuit-cli" >> "$GITHUB_ENV"
       - run: go test -count=1 ./...

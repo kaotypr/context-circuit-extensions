@@ -64,7 +64,7 @@ jobs:
   test-next:
     runs-on: ubuntu-latest
     env:
-      CC_SOURCE_REF: v3-rc-prep
+      CC_SOURCE_REF: release/3.0
     steps:
       - uses: actions/checkout@v4
         with:
